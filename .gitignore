@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+
+# HRC binary dumps from reverse-engineering
+inspect/
+inspect2/
+inspect3/
+inspect4/
+inspectL/
+
+# Extracted export (generated from runs)
+export/
+
+# UIA debug dumps
+hrc_controls.txt
+hrc_deep.txt
+dump_*.txt
+
+# Screenshots (ephemeral)
+*.png
+
+# Local Claude / editor settings
+.claude/
+.idea/
+.vscode/
