@@ -248,9 +248,12 @@ class HRC:
         Returns True on completion.
         """
         before_range = self._range_edit_text() or ""
-        self.focus_main(settle=0.4)
+        self._dlg.set_focus()
+        time.sleep(0.5)
+        self._dlg.click_input(coords=(10, 10))
+        time.sleep(0.3)
         send_keys("%r")
-        time.sleep(1.0)
+        time.sleep(1.5)
 
         nash = None
         for d in self._dlg.descendants(control_type="Window"):
