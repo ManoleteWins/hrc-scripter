@@ -99,13 +99,14 @@ def _collect_lock_points(targets: list[Target]) -> list[list[NavStep]]:
 
 
 def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target],
-                             already_locked: set | None = None) -> int:
-    if already_locked is None:
-        already_locked = set()
+                             touched_nodes: set | None = None) -> int:
+    """Lock range at intermediate nodes, skipping any already touched
+    (either range-locked or freq-locked)."""
+    if touched_nodes is None:
+        touched_nodes = set()
     lock_points = _collect_lock_points(targets)
-    # Filter out already-locked nodes
     lock_points = [lp for lp in lock_points
-                   if tuple((s.seat, s.letter) for s in lp) not in already_locked]
+                   if tuple((s.seat, s.letter) for s in lp) not in touched_nodes]
     print(f"Locking {len(lock_points)} intermediate range(s)...")
 
     locked = 0
@@ -136,7 +137,7 @@ def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target],
             if si == len(lp) - 1:
                 hrc.toggle_range_lock(tree_item=found)
                 key = tuple((s.seat, s.letter) for s in lp)
-                already_locked.add(key)
+                touched_nodes.add(key)
                 steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in lp)
                 print(f"  Locked range at [{steps_str}]")
                 locked += 1
@@ -406,7 +407,7 @@ ALL_FACING = list(FACING_TO_PRIOR_RAISES.keys()) + list(SCENARIOS.keys())
 ALL_ACTIONS = list(ACTION_NAMES.keys())
 
 
-def run_preflop(args, tree, hrc, tv):
+def run_preflop(args, tree, hrc, tv, touched_nodes: set = None):
     predicate = make_predicate(args.seat, args.facing)
     targets = tree.find_targets(predicate)
     print(f"Found {len(targets)} {args.seat} facing {args.facing} nodes")
@@ -414,14 +415,22 @@ def run_preflop(args, tree, hrc, tv):
     if not targets:
         return
 
+    if touched_nodes is None:
+        touched_nodes = set()
+
     if not args.dry_run:
-        lock_intermediate_ranges(hrc, tv, targets)
+        lock_intermediate_ranges(hrc, tv, targets, touched_nodes)
 
     succeeded = 0
     failed = 0
     for ti, t in enumerate(targets):
         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
+        node_key = tuple((s.seat, s.letter) for s in t.nav_steps)
         print(f"\n[{ti+1}/{len(targets)}] node={t.nid}  nav=[{steps_str}]")
+
+        if node_key in touched_nodes:
+            print("  SKIP: already locked")
+            continue
 
         ok = navigate_to_target(hrc, tv, t)
         if not ok:
@@ -457,6 +466,7 @@ def run_preflop(args, tree, hrc, tv):
         else:
             if apply_lock(hrc, tv, dialog_row, new_pct):
                 print(f"  LOCKED {args.action}={new_pct:.1f}%")
+                touched_nodes.add(node_key)
                 succeeded += 1
             else:
                 failed += 1
@@ -466,7 +476,7 @@ def run_preflop(args, tree, hrc, tv):
     return succeeded
 
 
-def run_postflop(args, tree, hrc, tv):
+def run_postflop(args, tree, hrc, tv, touched_nodes: set = None):
     """Handle postflop scenarios: find preflop lines where seat called,
     navigate to flop, walk postflop template, OCR freq, apply lock."""
     entries = _find_cbet_targets_from_export(tree, args.seat)
@@ -477,8 +487,11 @@ def run_postflop(args, tree, hrc, tv):
     if not entries:
         return 0
 
+    if touched_nodes is None:
+        touched_nodes = set()
+
     if not args.dry_run:
-        lock_intermediate_ranges(hrc, tv, entries)
+        lock_intermediate_ranges(hrc, tv, entries, touched_nodes)
 
     succeeded = 0
     failed = 0
@@ -513,6 +526,7 @@ def run_postflop(args, tree, hrc, tv):
                 time.sleep(0.3)
                 if apply_lock(hrc, tv, dialog_row, new_pct):
                     print(f"  LOCKED {args.action}={new_pct:.1f}%")
+                    touched_nodes.add(tuple((s.seat, s.letter) for s in t.nav_steps) + (resp_letter,))
                     succeeded += 1
                 else:
                     failed += 1

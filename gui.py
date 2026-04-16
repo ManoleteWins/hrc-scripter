@@ -206,7 +206,7 @@ class NodeLockerGUI:
             tv = _get_tv(hrc)
 
             total_succeeded = 0
-            already_locked = set()
+            touched_nodes = set()
 
             for ci, (cfg, summary) in enumerate(zip(configs, summaries)):
                 seat = cfg["seat"]
@@ -230,7 +230,7 @@ class NodeLockerGUI:
                         continue
 
                     if not dry_run:
-                        lock_intermediate_ranges(hrc, tv, entries, already_locked)
+                        lock_intermediate_ranges(hrc, tv, entries, touched_nodes)
 
                     succeeded = 0
                     failed = 0
@@ -263,6 +263,8 @@ class NodeLockerGUI:
                                 time.sleep(0.3)
                                 if apply_lock(hrc, tv, dialog_row, new_pct):
                                     print(f"  LOCKED")
+                                    node_key = tuple((s.seat, s.letter) for s in t.nav_steps) + (resp_letter,)
+                                    touched_nodes.add(node_key)
                                     succeeded += 1
                                 else:
                                     failed += 1
@@ -280,7 +282,7 @@ class NodeLockerGUI:
                         continue
 
                     if not dry_run:
-                        lock_intermediate_ranges(hrc, tv, targets, already_locked)
+                        lock_intermediate_ranges(hrc, tv, targets, touched_nodes)
 
                     succeeded = 0
                     failed = 0
@@ -315,12 +317,18 @@ class NodeLockerGUI:
                         new_pct = min(100.0, max(0.0, current_rel + deviation))
                         print(f"  {action}: {current_rel:.1f}% -> {new_pct:.1f}%")
 
+                        node_key = tuple((s.seat, s.letter) for s in t.nav_steps)
+                        if node_key in touched_nodes:
+                            print(f"  SKIP: already locked")
+                            continue
+
                         if dry_run:
                             print(f"  DRY RUN")
                             succeeded += 1
                         else:
                             if apply_lock(hrc, tv, dialog_row, new_pct):
                                 print(f"  LOCKED {action}={new_pct:.1f}%")
+                                touched_nodes.add(node_key)
                                 succeeded += 1
                             else:
                                 failed += 1
