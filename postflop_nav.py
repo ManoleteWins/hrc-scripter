@@ -143,7 +143,8 @@ def _find_item_by_letter(items, letter: str) -> Optional[object]:
 
 def walk_postflop(scenario: PostflopScenario, flop_items: list,
                   aggressor_seat: str, defender_seat: str,
-                  target_action_letter: str = "F") -> list:
+                  target_action_letter: str = "F",
+                  on_target=None) -> list:
     """
     Walk the postflop tree following the scenario template.
 
@@ -153,6 +154,8 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
         aggressor_seat: preflop aggressor's seat name
         defender_seat: target player's seat name
         target_action_letter: letter to match for the target action (F=fold, C=call, etc.)
+        on_target: callback(item, freq, letter) called immediately when a target is found.
+                   If provided, the lock is applied while the item is live.
 
     Returns:
         list of (tree_item, ocr_freq, letter) for matching target actions
@@ -204,6 +207,8 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
         if seat_m and seat_m.group(1) == target_seat:
             freq_m = re.search(r"([\d.]+)%", text)
             freq = float(freq_m.group(1)) if freq_m else None
+            if on_target:
+                on_target(item, freq, letter)
             results.append((item, freq, letter))
 
     return results

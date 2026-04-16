@@ -281,7 +281,8 @@ def _find_cbet_targets_from_export(tree: ExportTree, seat: str) -> list[Target]:
 
 
 def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
-                      scenario_name: str, target_action: str) -> list:
+                      scenario_name: str, target_action: str,
+                      on_target=None) -> list:
     """Navigate preflop to target, expand into flop, walk postflop template.
 
     Returns list of (tree_item, ocr_freq, letter) tuples."""
@@ -337,7 +338,8 @@ def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
     }
     target_letter = action_to_letter.get(target_action, "F")
 
-    return walk_postflop(scenario, flop_items, aggressor_seat, target_seat, target_letter)
+    return walk_postflop(scenario, flop_items, aggressor_seat, target_seat, target_letter,
+                         on_target=on_target)
 
 
 # --------------- Freq-lock application ---------------
@@ -512,18 +514,14 @@ def run_postflop(args, tree, hrc, tv, touched_nodes: set = None):
         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
         print(f"\n[{ti+1}/{len(entries)}] preflop line node={t.nid}  nav=[{steps_str}]")
 
-        responses = navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action)
-        if not responses:
-            print("  No matching postflop spots found")
-            failed += 1
-            continue
+        lock_results = {"succeeded": 0, "failed": 0, "spots": 0}
 
-        for resp_item, freq, resp_letter in responses:
-            total_spots += 1
+        def _on_target(item, freq, resp_letter):
+            lock_results["spots"] += 1
             if freq is None:
                 print(f"  {args.seat}-{resp_letter}: freq=OCR_FAIL")
-                failed += 1
-                continue
+                lock_results["failed"] += 1
+                return
 
             dialog_row = _action_dialog_row(args.action)
             new_pct = min(100.0, max(0.0, freq + args.deviation))
@@ -531,16 +529,25 @@ def run_postflop(args, tree, hrc, tv, touched_nodes: set = None):
 
             if args.dry_run:
                 print(f"  DRY RUN: would lock {args.action} to {new_pct:.1f}%")
-                succeeded += 1
+                lock_results["succeeded"] += 1
             else:
-                resp_item.select()
-                time.sleep(0.3)
                 if apply_lock(hrc, tv, dialog_row, new_pct):
                     print(f"  LOCKED {args.action}={new_pct:.1f}%")
                     _mark_node_touched(touched_nodes, t.nav_steps, args.seat)
-                    succeeded += 1
+                    lock_results["succeeded"] += 1
                 else:
-                    failed += 1
+                    lock_results["failed"] += 1
+
+        navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action,
+                          on_target=_on_target)
+
+        if lock_results["spots"] == 0:
+            print("  No matching postflop spots found")
+            failed += 1
+        else:
+            succeeded += lock_results["succeeded"]
+            failed += lock_results["failed"]
+            total_spots += lock_results["spots"]
 
     print(f"\n{'='*50}")
     print(f"Freq-locks: {succeeded} applied, {failed} failed, {total_spots} spots across {len(entries)} lines")

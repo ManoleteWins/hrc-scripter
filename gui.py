@@ -240,34 +240,36 @@ class NodeLockerGUI:
                         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
                         print(f"[{ti+1}/{len(entries)}] node={t.nid}  nav=[{steps_str}]")
 
-                        responses = navigate_postflop(hrc, tv, t, seat, facing, action)
-                        if not responses:
-                            print("  No matching spots")
-                            failed += 1
-                            continue
+                        lr = {"s": 0, "f": 0, "n": 0}
 
-                        for resp_item, freq, resp_letter in responses:
+                        def _on_target(item, freq, resp_letter):
+                            lr["n"] += 1
                             if freq is None:
                                 print(f"  {seat}-{resp_letter}: OCR_FAIL")
-                                failed += 1
-                                continue
-
+                                lr["f"] += 1
+                                return
                             dialog_row = _action_dialog_row(action)
                             new_pct = min(100.0, max(0.0, freq + deviation))
                             print(f"  {seat}-{resp_letter}: {action} {freq:.1f}% -> {new_pct:.1f}%")
-
                             if dry_run:
                                 print(f"  DRY RUN")
-                                succeeded += 1
+                                lr["s"] += 1
                             else:
-                                resp_item.select()
-                                time.sleep(0.3)
                                 if apply_lock(hrc, tv, dialog_row, new_pct):
                                     print(f"  LOCKED")
                                     _mark_node_touched(touched_nodes, t.nav_steps, seat)
-                                    succeeded += 1
+                                    lr["s"] += 1
                                 else:
-                                    failed += 1
+                                    lr["f"] += 1
+
+                        navigate_postflop(hrc, tv, t, seat, facing, action,
+                                          on_target=_on_target)
+                        if lr["n"] == 0:
+                            print("  No matching spots")
+                            failed += 1
+                        else:
+                            succeeded += lr["s"]
+                            failed += lr["f"]
 
                     print(f"\nResult: {succeeded} locked, {failed} failed")
                     total_succeeded += succeeded
