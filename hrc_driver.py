@@ -238,9 +238,10 @@ class HRC:
                 return True
         return False
 
-    def run_nash_and_wait(self, timeout: float = 300.0) -> bool:
+    def run_nash_and_wait(self, timeout: float = 300.0,
+                         ci_target: Optional[float] = None) -> bool:
         """
-        Alt+R → click OK on Nash config → poll until progress dialog closes.
+        Alt+R → optionally set CI Target → click OK → poll until done.
 
         Robust to very fast solves: also treats range-text change + stability
         as completion signal, in case we miss the progress dialog window.
@@ -262,6 +263,22 @@ class HRC:
                 break
         if not nash:
             raise RuntimeError("Nash config dialog not found after Alt+R")
+
+        if ci_target is not None:
+            for e in nash.descendants(control_type="Edit"):
+                try:
+                    val = e.window_text() or ""
+                    if val.replace(".", "").replace(",", "").strip().isdigit():
+                        e.set_focus()
+                        time.sleep(0.2)
+                        send_keys("^a")
+                        time.sleep(0.1)
+                        send_keys(str(ci_target))
+                        time.sleep(0.2)
+                        break
+                except Exception:
+                    continue
+
         for b in nash.descendants(control_type="Button"):
             if b.window_text() == "OK":
                 b.click_input()

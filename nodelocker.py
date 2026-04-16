@@ -35,10 +35,12 @@ ACTION_NAMES = {
 }
 
 FACING_TO_PRIOR_RAISES = {
-    "R": 1,
-    "3B": 2,
-    "4B": 3,
-    "5B": 4,
+    "3B": 1,     # 3-bet spot: facing 1 prior raise (an open)
+    "V3B": 2,    # vs 3-bet: facing 2 prior raises (open + 3-bet)
+    "4B": 2,     # 4-bet spot: facing 2 prior raises (you opened, got 3-bet)
+    "V4B": 3,    # vs 4-bet: facing 3 prior raises
+    "5B": 3,     # 5-bet spot: facing 3 prior raises (you 3-bet, got 4-bet)
+    "V5B": 4,    # vs 5-bet: facing 4 prior raises
 }
 
 DIALOG_ROW = {
@@ -355,9 +357,30 @@ def apply_lock(hrc: HRC, tv, row: int, target_pct: float) -> bool:
 # --------------- Predicates ---------------
 
 def make_predicate(seat: str, facing: str):
-    """Build a predicate for preflop scenarios."""
+    """Build a predicate for preflop scenarios.
+
+    Spots where YOU act (3B/4B/5B): you haven't raised yet at this level.
+      3B: 1 prior raise, you're NOT the raiser.
+      4B: 2 prior raises, you WERE the opener (1st raise).
+      5B: 3 prior raises, you WERE the 3-bettor (2nd raise).
+
+    Spots where you FACE an action (V3B/V4B/V5B): you raised previously.
+      V3B: 2 prior raises, you WERE the opener (1st raise).
+      V4B: 3 prior raises, you WERE the 3-bettor (2nd raise).
+      V5B: 4 prior raises, you WERE the 4-bettor (3rd raise).
+    """
     prior_raises_needed = FACING_TO_PRIOR_RAISES.get(facing)
-    player_raise_level = prior_raises_needed - 1 if prior_raises_needed else None
+
+    # Which raise level the player must have been (0 = hasn't raised yet)
+    PLAYER_RAISE_LEVEL = {
+        "3B": 0,    # hasn't raised, facing an open
+        "V3B": 1,   # was the opener
+        "4B": 1,    # was the opener, facing 3-bet
+        "V4B": 2,   # was the 3-bettor
+        "5B": 2,    # was the 3-bettor, facing 4-bet
+        "V5B": 3,   # was the 4-bettor
+    }
+    player_raise_level = PLAYER_RAISE_LEVEL.get(facing)
 
     def predicate(tree: ExportTree, node: ExportNode) -> bool:
         if node.street != 0:
@@ -530,6 +553,8 @@ def main():
                         help="Navigate and show what would be locked, but don't apply")
     parser.add_argument("--solve", action="store_true",
                         help="Run Nash solve after all locks")
+    parser.add_argument("--ci-target", type=float, default=10.0,
+                        help="CI Target for Nash solve convergence (default: 10.0)")
     args = parser.parse_args()
 
     tree = ExportTree(args.export)
@@ -543,7 +568,8 @@ def main():
 
     if args.solve and not args.dry_run and succeeded and succeeded > 0:
         print("\nRunning Nash solve...")
-        ok = hrc.run_nash_and_wait(timeout=600)
+        ci = getattr(args, "ci_target", None)
+        ok = hrc.run_nash_and_wait(timeout=600, ci_target=ci)
         print("Solve complete" if ok else "Solve timed out")
 
 
