@@ -62,6 +62,7 @@ class NodeLockerGUI:
 
         self.lock_rows: list[LockRow] = []
         self._running = False
+        self._stop_requested = False
         self._build_ui()
         self._add_row()
 
@@ -106,6 +107,9 @@ class NodeLockerGUI:
         btn_frame.grid(row=5, column=0, pady=4)
         self.run_btn = ttk.Button(btn_frame, text="Run All", command=self._run)
         self.run_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(btn_frame, text="Stop", command=self._stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=4)
+        ttk.Button(btn_frame, text="Reset HRC", command=self._reset_hrc).pack(side="left", padx=4)
         ttk.Button(btn_frame, text="Clear Log", command=self._clear_log).pack(side="left", padx=4)
 
         # Log
@@ -146,11 +150,32 @@ class NodeLockerGUI:
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
 
+    def _stop(self):
+        self._stop_requested = True
+        self._log_write("\n*** STOP REQUESTED ***\n")
+
+    def _reset_hrc(self):
+        """Collapse all tree nodes in HRC to reset state."""
+        try:
+            from hrc_driver import HRC
+            hrc = HRC.connect()
+            tv = list(hrc._dlg.descendants(control_type="Tree"))[0]
+            for r in tv.roots():
+                try:
+                    r.collapse()
+                except Exception:
+                    pass
+            self._log_write("HRC tree reset (all collapsed)\n")
+        except Exception as e:
+            self._log_write(f"Reset failed: {e}\n")
+
     def _run(self):
         if self._running:
             return
         self._running = True
+        self._stop_requested = False
         self.run_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
         self._clear_log()
         configs = [r.get_config() for r in self.lock_rows]
         summaries = [r.summary() for r in self.lock_rows]
@@ -169,7 +194,9 @@ class NodeLockerGUI:
 
     def _run_done(self):
         self._running = False
+        self._stop_requested = False
         self.run_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
 
     def _run_impl(self, configs, summaries):
         import time
@@ -210,6 +237,9 @@ class NodeLockerGUI:
             touched_nodes = set()
 
             for ci, (cfg, summary) in enumerate(zip(configs, summaries)):
+                if self._stop_requested:
+                    print("\nStopped by user.")
+                    break
                 seat = cfg["seat"]
                 facing = cfg["facing"]
                 action = cfg["action"]
@@ -237,6 +267,8 @@ class NodeLockerGUI:
                     failed = 0
 
                     for ti, t in enumerate(entries):
+                        if self._stop_requested:
+                            break
                         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
                         print(f"[{ti+1}/{len(entries)}] node={t.nid}  nav=[{steps_str}]")
 
@@ -290,6 +322,8 @@ class NodeLockerGUI:
                     failed = 0
 
                     for ti, t in enumerate(targets):
+                        if self._stop_requested:
+                            break
                         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
                         print(f"[{ti+1}/{len(targets)}] node={t.nid}  nav=[{steps_str}]")
 
