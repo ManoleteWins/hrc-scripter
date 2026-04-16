@@ -102,9 +102,10 @@ class HRC:
     # ---------------- OCR freq reading (postflop) ----------------
 
     @staticmethod
-    def ocr_freq_from_tree_item(tree_item) -> Optional[float]:
+    def ocr_freq_from_tree_item(tree_item, raw_text: bool = False):
         """Screenshot the row around a TreeItem and OCR the frequency.
-        Returns the percentage (0-100) or None if OCR fails."""
+        Returns the percentage (0-100) or None if OCR fails.
+        If raw_text=True, returns the raw OCR string instead."""
         if not _HAS_WINOCR:
             return None
         rect = tree_item.rectangle()
@@ -115,6 +116,9 @@ class HRC:
         async def _ocr():
             return await winocr.recognize_pil(img, "en")
         result = asyncio.run(_ocr())
+
+        if raw_text:
+            return result.text
 
         m = re.search(r"([\d.]+)%", result.text)
         return float(m.group(1)) if m else None
