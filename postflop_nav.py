@@ -185,30 +185,58 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
             if found is None:
                 # Try without seat check (heads-up, only one option)
                 found = _find_item_by_letter(current_items, action)
-                if found is None:
-                    return []
+            if found is None:
+                # OOP fallback: target might be one level deeper behind a check.
+                # Expand through any X items and look again.
+                for ci in current_items:
+                    if _item_letter(ci) == "X":
+                        ci.expand()
+                        time.sleep(0.6)
+                        sub = ci.children()
+                        found = _find_item_by_seat_letter(sub, seat, action)
+                        if found is None:
+                            found = _find_item_by_letter(sub, action)
+                        if found is not None:
+                            break
+            if found is None:
+                return []
             found.expand()
             time.sleep(0.6)
             current_items = found.children()
 
     # At the target level: find items matching target_role's seat + action letter
     target_seat = role_to_seat[scenario.target_role]
-    results = []
-    for item in current_items:
-        letter = _item_letter(item)
-        if letter != target_action_letter:
-            continue
-        item.select()
-        time.sleep(0.3)
-        text = HRC.ocr_freq_from_tree_item(item, raw_text=True) or ""
-        if not any(s in text.upper() for s in ("FLOP", "TURN", "RIVER")):
-            continue
-        seat_m = re.search(r"(UTG|HJ|CO|BU|SB|BB)", text)
-        if seat_m and seat_m.group(1) == target_seat:
-            freq_m = re.search(r"([\d.]+)%", text)
-            freq = float(freq_m.group(1)) if freq_m else None
-            if on_target:
-                on_target(item, freq, letter)
-            results.append((item, freq, letter))
+
+    def _scan_items(items):
+        results = []
+        for item in items:
+            letter = _item_letter(item)
+            if letter != target_action_letter:
+                continue
+            item.select()
+            time.sleep(0.3)
+            text = HRC.ocr_freq_from_tree_item(item, raw_text=True) or ""
+            if not any(s in text.upper() for s in ("FLOP", "TURN", "RIVER")):
+                continue
+            seat_m = re.search(r"(UTG|HJ|CO|BU|SB|BB)", text)
+            if seat_m and seat_m.group(1) == target_seat:
+                freq_m = re.search(r"([\d.]+)%", text)
+                freq = float(freq_m.group(1)) if freq_m else None
+                if on_target:
+                    on_target(item, freq, letter)
+                results.append((item, freq, letter))
+        return results
+
+    results = _scan_items(current_items)
+    if not results:
+        # OOP fallback: target might be behind an X at this level
+        for ci in current_items:
+            if _item_letter(ci) == "X":
+                ci.expand()
+                time.sleep(0.6)
+                sub = ci.children()
+                results = _scan_items(sub)
+                if results:
+                    break
 
     return results
