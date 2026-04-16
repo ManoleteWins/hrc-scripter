@@ -265,7 +265,8 @@ def _find_cbet_targets_from_export(tree: ExportTree, seat: str) -> list[Target]:
 
 
 def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
-                      scenario_name: str, target_action: str) -> list:
+                      scenario_name: str, target_action: str,
+                      lock_call: bool = False, already_locked: set | None = None) -> list:
     """Navigate preflop to target, expand into flop, walk postflop template.
 
     Returns list of (tree_item, ocr_freq, letter) tuples."""
@@ -309,6 +310,14 @@ def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
     if call_item is None:
         print(f"  NAV FAIL: {target_seat}-C not found")
         return []
+
+    if lock_call:
+        call_key = tuple((s.seat, s.letter) for s in target.nav_steps) + ((target_seat, "C"),)
+        if already_locked is None or call_key not in already_locked:
+            hrc.toggle_range_lock(tree_item=call_item)
+            if already_locked is not None:
+                already_locked.add(call_key)
+            print(f"  Locked range at {target_seat}-C")
 
     try:
         call_item.expand()
@@ -503,7 +512,8 @@ def run_postflop(args, tree, hrc, tv):
         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
         print(f"\n[{ti+1}/{len(entries)}] preflop line node={t.nid}  nav=[{steps_str}]")
 
-        responses = navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action)
+        responses = navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action,
+                                       lock_call=not args.dry_run)
         if not responses:
             print("  No matching postflop spots found")
             failed += 1
