@@ -94,6 +94,48 @@ SCENARIOS = {
 }
 
 
+# Postflop action order: SB first, BU last
+POSTFLOP_ORDER = {"SB": 0, "BB": 1, "UTG": 2, "HJ": 3, "CO": 4, "BU": 5}
+
+
+def is_oop(seat_a: str, seat_b: str) -> bool:
+    """Is seat_a OOP relative to seat_b postflop?"""
+    return POSTFLOP_ORDER.get(seat_a, 99) < POSTFLOP_ORDER.get(seat_b, 99)
+
+
+def adjust_steps_for_position(steps: list, aggressor_seat: str, defender_seat: str) -> list:
+    """Insert check steps where the OOP player acts first.
+
+    For each step that expects a player's action, if that player is IP
+    and the OOP player acts first, prepend OOP player's check.
+    """
+    result = []
+    for step in steps:
+        if step == "XX":
+            # Both check: OOP checks first, then IP checks
+            if is_oop(defender_seat, aggressor_seat):
+                result.append(("D", "X"))
+                result.append(("A", "X"))
+            else:
+                result.append(("A", "X"))
+                result.append(("D", "X"))
+        elif isinstance(step, tuple):
+            role, action = step
+            if role == "A" and action == "B":
+                # Aggressor bets: if aggressor is IP, defender checks first
+                if is_oop(defender_seat, aggressor_seat):
+                    result.append(("D", "X"))
+                result.append(step)
+            elif role == "D" and action in ("C", "F", "R"):
+                # Defender responds: already after aggressor's action
+                result.append(step)
+            else:
+                result.append(step)
+        else:
+            result.append(step)
+    return result
+
+
 def _item_letter(it) -> str:
     return (it.window_text() or "").strip()
 
@@ -163,7 +205,8 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
     role_to_seat = {"A": aggressor_seat, "D": defender_seat}
     current_items = flop_items
 
-    for step in scenario.steps:
+    adjusted_steps = adjust_steps_for_position(scenario.steps, aggressor_seat, defender_seat)
+    for step in adjusted_steps:
         if step == "XX":
             # Both check — find any X, expand, find next X, expand
             x1 = _find_item_by_letter(current_items, "X")
@@ -182,24 +225,6 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
             role, action = step
             seat = role_to_seat[role]
             found = _find_item_by_seat_letter(current_items, seat, action)
-            if found is None:
-                # Check if any item with this letter exists at current level
-                has_action_here = any(_item_letter(ci) == action for ci in current_items)
-                if has_action_here:
-                    # Action exists but seat didn't match — try without seat (heads-up)
-                    found = _find_item_by_letter(current_items, action)
-                else:
-                    # OOP fallback: no action at this level, try behind X items
-                    for ci in current_items:
-                        if _item_letter(ci) == "X":
-                            ci.expand()
-                            time.sleep(0.6)
-                            sub = ci.children()
-                            found = _find_item_by_seat_letter(sub, seat, action)
-                            if found is None:
-                                found = _find_item_by_letter(sub, action)
-                            if found is not None:
-                                break
             if found is None:
                 return []
             found.expand()
@@ -229,16 +254,4 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
                 results.append((item, freq, letter))
         return results
 
-    results = _scan_items(current_items)
-    if not results:
-        # OOP fallback: target might be behind an X at this level
-        for ci in current_items:
-            if _item_letter(ci) == "X":
-                ci.expand()
-                time.sleep(0.6)
-                sub = ci.children()
-                results = _scan_items(sub)
-                if results:
-                    break
-
-    return results
+    return _scan_items(current_items)
