@@ -199,7 +199,9 @@ def navigate_to_target(hrc: HRC, tv, target: Target) -> bool:
 
 # --------------- Postflop c-bet navigation ---------------
 
-def _find_cbet_targets_from_export(tree: ExportTree, seat: str) -> list[Target]:
+def _find_cbet_targets_from_export(tree: ExportTree, seat: str,
+                                   exclude_multiway: bool = True,
+                                   max_raisers: int = 2) -> list[Target]:
     """Find preflop nodes where `seat` calls and the hand goes to flop (non-all-in).
 
     Handles both direct calls (UTG calls, preflop ends) and calls followed
@@ -267,11 +269,32 @@ def _find_cbet_targets_from_export(tree: ExportTree, seat: str) -> list[Target]:
         if last_raise_amt >= stack:
             return False
         # Check if any call action reaches flop
+        has_call_to_flop = False
         for a in node.actions:
             if a["type"] == "C":
                 if _reaches_flop_after_call(node, a):
-                    return True
-        return False
+                    has_call_to_flop = True
+                    break
+        if not has_call_to_flop:
+            return False
+
+        seq = node.sequence + [{"player": node.player, "type": "C", "street": 0}]
+
+        # Exclude multiway: count players still in at flop (last action != F)
+        if exclude_multiway:
+            last_action = {}
+            for s in seq:
+                last_action[s["player"]] = s["type"]
+            players_in = sum(1 for a in last_action.values() if a != "F")
+            if players_in > 2:
+                return False
+
+        # Exclude pots where 3+ different players raised
+        raisers = set(s["player"] for s in seq if s["type"] == "R")
+        if len(raisers) > max_raisers:
+            return False
+
+        return True
 
     targets = tree.find_targets(_predicate)
     # Append the call itself as a nav step (it's a preflop action, not in export DFS)
