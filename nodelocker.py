@@ -1,12 +1,15 @@
 """
 End-to-end node locker.
 
-1. Parse export -> find targets matching a predicate
+1. Parse export -> find targets matching configurable criteria
 2. For each target: navigate via TreeViewWrapper, apply freq-lock
 3. After all locks: optionally run Nash solve
 
-Usage:
-    py nodelocker.py [--dry-run] [--deviation 5.0] [export_path]
+Usage examples:
+    py nodelocker.py --seat UTG --facing 3B --action fold --deviation 5.0
+    py nodelocker.py --seat BB --facing 4B --action fold --deviation 10.0
+    py nodelocker.py --seat SB --facing 3B --action call --deviation -3.0
+    py nodelocker.py --seat UTG --facing 3B --dry-run
 """
 from __future__ import annotations
 
@@ -14,8 +17,43 @@ import argparse
 import time
 
 from hrc_driver import HRC
-from export_parser import ExportTree, NavStep, Target
+from export_parser import ExportTree, ExportNode, NavStep, Target
 
+
+# --------------- Action mapping ---------------
+
+ACTION_NAMES = {
+    "fold": "folds",
+    "call": "calls",
+    "raise": "raises",
+    "check": "checks",
+    "bet": "bets",
+}
+
+FACING_TO_PRIOR_RAISES = {
+    "R": 1,    # facing an open raise
+    "3B": 2,   # facing a 3-bet
+    "4B": 3,   # facing a 4-bet
+    "5B": 4,   # facing a 5-bet
+}
+
+# Dialog row mapping: the freq-lock dialog always shows ALL actions,
+# even at 0%. Preflop order: fold=0, call=1, raise(s)=2+.
+DIALOG_ROW = {
+    "fold": 0,
+    "call": 1,
+    "raise": 2,
+    "check": 0,
+    "bet": 1,
+}
+
+
+def _action_dialog_row(action_name: str) -> int:
+    """Return the freq-lock dialog row for a given action."""
+    return DIALOG_ROW.get(action_name, 0)
+
+
+# --------------- UIA helpers ---------------
 
 def _item_letter(it) -> str:
     return (it.window_text() or "").strip()
@@ -32,12 +70,9 @@ def _get_tv(hrc: HRC):
     return list(hrc._dlg.descendants(control_type="Tree"))[0]
 
 
+# --------------- Range locking ---------------
+
 def _collect_lock_points(targets: list[Target]) -> list[list[NavStep]]:
-    """
-    Collect unique nav prefixes where the leaky player acts.
-    Each lock point is a list of nav steps to reach that node.
-    Deduplicated by the step sequence.
-    """
     seen = set()
     lock_points = []
     for t in targets:
@@ -52,10 +87,6 @@ def _collect_lock_points(targets: list[Target]) -> list[list[NavStep]]:
 
 
 def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target]) -> int:
-    """
-    Lock range at every intermediate node where the leaky player acts.
-    Returns count of nodes locked.
-    """
     lock_points = _collect_lock_points(targets)
     print(f"Locking {len(lock_points)} intermediate range(s)...")
 
@@ -97,6 +128,8 @@ def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target]) -> int:
     return locked
 
 
+# --------------- Navigation ---------------
+
 def navigate_to_target(hrc: HRC, tv, target: Target) -> bool:
     for r in tv.roots():
         try:
@@ -132,42 +165,84 @@ def navigate_to_target(hrc: HRC, tv, target: Target) -> bool:
     return False
 
 
-def apply_lock(hrc: HRC, fold_target_pct: float) -> bool:
+# --------------- Freq-lock application ---------------
+
+def apply_lock(hrc: HRC, tv, row: int, target_pct: float) -> bool:
     ok = hrc.open_freq_lock_dialog(timeout=4.0)
     if not ok:
         print("  LOCK FAIL: could not open freq-lock dialog")
         return False
-    hrc.apply_freq_lock({0: fold_target_pct})
+    hrc.apply_freq_lock({row: target_pct})
+    time.sleep(0.5)
+    # Recover tree after dialog closes (SWT expand bug)
+    from pywinauto.keyboard import send_keys
+    tv.click_input()
+    time.sleep(0.3)
+    send_keys("{LEFT}")
+    time.sleep(0.3)
+    send_keys("{RIGHT}")
     time.sleep(0.5)
     return True
 
 
-def utg_faces_3b(tree: ExportTree, node) -> bool:
-    if node.street != 0:
+# --------------- Configurable predicate ---------------
+
+def make_predicate(seat: str, facing: str):
+    """Build a predicate for: `seat` facing `facing` (e.g. UTG facing 3B)."""
+    prior_raises_needed = FACING_TO_PRIOR_RAISES.get(facing)
+
+    def predicate(tree: ExportTree, node: ExportNode) -> bool:
+        if node.street != 0:
+            return False
+        if tree.seat(node) != seat:
+            return False
+        if prior_raises_needed is not None:
+            prior_raises = sum(
+                1 for s in node.sequence if s["type"] == "R" and s["street"] == 0
+            )
+            return prior_raises == prior_raises_needed
         return False
-    if tree.seat(node) != "UTG":
-        return False
-    prior_raises = sum(
-        1 for s in node.sequence if s["type"] == "R" and s["street"] == 0
-    )
-    return prior_raises == 2
+
+    return predicate
+
+
+# --------------- Main ---------------
+
+ALL_SEATS = ["UTG", "HJ", "CO", "BU", "SB", "BB"]
+ALL_FACING = list(FACING_TO_PRIOR_RAISES.keys())
+ALL_ACTIONS = list(ACTION_NAMES.keys())
 
 
 def main():
-    parser = argparse.ArgumentParser(description="HRC node locker")
+    parser = argparse.ArgumentParser(
+        description="HRC node locker — apply freq-lock deviations across matching nodes",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  py nodelocker.py --seat UTG --facing 3B --action fold --deviation 5
+  py nodelocker.py --seat BB --facing 4B --action fold --deviation 10
+  py nodelocker.py --seat SB --facing R --action call --deviation -3
+  py nodelocker.py --seat UTG --facing 3B --dry-run""",
+    )
     parser.add_argument("export", nargs="?",
                         default="C:/Users/sergi/HoldemResources/SavedHands/6max.zip")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Navigate but don't actually lock")
+    parser.add_argument("--seat", required=True, choices=ALL_SEATS,
+                        help="Leaky player's seat")
+    parser.add_argument("--facing", required=True, choices=ALL_FACING,
+                        help="What the player is facing (R=open, 3B=3-bet, 4B=4-bet, 5B=5-bet)")
+    parser.add_argument("--action", default="fold", choices=ALL_ACTIONS,
+                        help="Which action to deviate (default: fold)")
     parser.add_argument("--deviation", type=float, default=5.0,
-                        help="Fold deviation in percentage points (default: +5)")
+                        help="Deviation in percentage points (default: +5)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Navigate and show what would be locked, but don't apply")
     parser.add_argument("--solve", action="store_true",
                         help="Run Nash solve after all locks")
     args = parser.parse_args()
 
     tree = ExportTree(args.export)
-    targets = tree.find_targets(utg_faces_3b)
-    print(f"Found {len(targets)} targets")
+    predicate = make_predicate(args.seat, args.facing)
+    targets = tree.find_targets(predicate)
+    print(f"Found {len(targets)} {args.seat} facing {args.facing} nodes")
 
     if not targets:
         return
@@ -202,16 +277,22 @@ def main():
             failed += 1
             continue
 
-        rel_fold = abs_freqs[0][1] / total * 100
-        new_fold = min(100.0, max(0.0, rel_fold + args.deviation))
-        print(f"  live fold={rel_fold:.1f}% -> {new_fold:.1f}%")
+        dialog_row = _action_dialog_row(args.action)
+        target_action_name = ACTION_NAMES.get(args.action, args.action)
+        rng_idx = next((i for i, a in enumerate(rng.actions) if a.action == target_action_name), None)
+        if rng_idx is None:
+            current_rel = 0.0
+        else:
+            current_rel = abs_freqs[rng_idx][1] / total * 100
+        new_pct = min(100.0, max(0.0, current_rel + args.deviation))
+        print(f"  {args.action}: {current_rel:.1f}% -> {new_pct:.1f}%")
 
         if args.dry_run:
-            print(f"  DRY RUN: would lock fold to {new_fold:.1f}%")
+            print(f"  DRY RUN: would lock {args.action} to {new_pct:.1f}%")
             succeeded += 1
         else:
-            if apply_lock(hrc, new_fold):
-                print(f"  LOCKED fold={new_fold:.1f}%")
+            if apply_lock(hrc, tv, dialog_row, new_pct):
+                print(f"  LOCKED {args.action}={new_pct:.1f}%")
                 succeeded += 1
             else:
                 failed += 1

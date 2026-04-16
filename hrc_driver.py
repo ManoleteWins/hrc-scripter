@@ -25,8 +25,8 @@ FREQ_PATTERN = re.compile(
 # The freq-lock dialog's Action|TargetFreq|Edge table:
 # - click column x = dialog.left + COL_TF_X
 # - rows start at dialog.top + ROW0_Y, stride ROW_STRIDE
-COL_TF_X = 395
-ROW0_Y = 170
+COL_TF_X = 265
+ROW0_Y = 140
 ROW_STRIDE = 25
 
 
@@ -151,8 +151,9 @@ class HRC:
     def apply_freq_lock(self, targets: dict[int, float]) -> None:
         """
         targets: {row_index: target_pct}. Row index 0 = top row in the freq dialog
-        (matches Range pane action order: typically folds, then check/call, then raise(s)).
-        Values are percentages (0-100). Commits each row with Tab and then clicks OK.
+        (fold=0, call/check=1, raise(s)=2+).
+        Values are percentages (0-100). Clicks the first cell, arrows to target row,
+        types value, then clicks OK.
         """
         dlg = self._find_freq_dialog()
         if not dlg:
@@ -160,15 +161,24 @@ class HRC:
         r = dlg.rectangle()
         dlg.set_focus()
         time.sleep(0.3)
-        for row, pct in targets.items():
-            x = r.left + COL_TF_X
-            y = r.top + ROW0_Y + ROW_STRIDE * row
-            click(coords=(x, y))
-            time.sleep(0.35)
+
+        # Click the fold row's Target Frequency cell to establish focus
+        click(coords=(r.left + COL_TF_X, r.top + ROW0_Y))
+        time.sleep(0.35)
+
+        for row, pct in sorted(targets.items()):
+            # Arrow down from row 0 to the target row
+            for _ in range(row):
+                send_keys("{DOWN}")
+                time.sleep(0.08)
             send_keys(f"{pct:.2f}")
             time.sleep(0.15)
             send_keys("{TAB}")
             time.sleep(0.2)
+            # Reset to row 0 for next target
+            for _ in range(row):
+                send_keys("{UP}")
+                time.sleep(0.08)
 
         # OK
         for b in dlg.descendants(control_type="Button"):
