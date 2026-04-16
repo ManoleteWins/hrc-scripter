@@ -105,8 +105,16 @@ def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target],
     if touched_nodes is None:
         touched_nodes = set()
     lock_points = _collect_lock_points(targets)
-    lock_points = [lp for lp in lock_points
-                   if tuple((s.seat, s.letter) for s in lp) not in touched_nodes]
+    def _any_prefix_touched(lp_steps):
+        key = tuple((s.seat, s.letter) for s in lp_steps)
+        if key in touched_nodes:
+            return True
+        for i in range(1, len(key)):
+            if key[:i] in touched_nodes:
+                return True
+        return False
+
+    lock_points = [lp for lp in lock_points if not _any_prefix_touched(lp)]
     print(f"Locking {len(lock_points)} intermediate range(s)...")
 
     locked = 0
