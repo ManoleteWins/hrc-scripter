@@ -206,6 +206,7 @@ class NodeLockerGUI:
             tv = _get_tv(hrc)
 
             total_succeeded = 0
+            already_locked = set()
 
             for ci, (cfg, summary) in enumerate(zip(configs, summaries)):
                 seat = cfg["seat"]
@@ -229,7 +230,7 @@ class NodeLockerGUI:
                         continue
 
                     if not dry_run:
-                        lock_intermediate_ranges(hrc, tv, entries)
+                        lock_intermediate_ranges(hrc, tv, entries, already_locked)
 
                     succeeded = 0
                     failed = 0
@@ -279,7 +280,7 @@ class NodeLockerGUI:
                         continue
 
                     if not dry_run:
-                        lock_intermediate_ranges(hrc, tv, targets)
+                        lock_intermediate_ranges(hrc, tv, targets, already_locked)
 
                     succeeded = 0
                     failed = 0

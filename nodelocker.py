@@ -98,8 +98,14 @@ def _collect_lock_points(targets: list[Target]) -> list[list[NavStep]]:
     return lock_points
 
 
-def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target]) -> int:
+def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target],
+                             already_locked: set | None = None) -> int:
+    if already_locked is None:
+        already_locked = set()
     lock_points = _collect_lock_points(targets)
+    # Filter out already-locked nodes
+    lock_points = [lp for lp in lock_points
+                   if tuple((s.seat, s.letter) for s in lp) not in already_locked]
     print(f"Locking {len(lock_points)} intermediate range(s)...")
 
     locked = 0
@@ -129,6 +135,8 @@ def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target]) -> int:
 
             if si == len(lp) - 1:
                 hrc.toggle_range_lock(tree_item=found)
+                key = tuple((s.seat, s.letter) for s in lp)
+                already_locked.add(key)
                 steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in lp)
                 print(f"  Locked range at [{steps_str}]")
                 locked += 1
