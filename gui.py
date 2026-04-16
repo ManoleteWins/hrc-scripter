@@ -193,6 +193,7 @@ class NodeLockerGUI:
                 make_predicate, _find_cbet_targets_from_export,
                 navigate_to_target, navigate_postflop, apply_lock,
                 lock_intermediate_ranges, _get_tv, _action_dialog_row,
+                _mark_node_touched,
                 ACTION_NAMES, FACING_TO_PRIOR_RAISES,
             )
             from postflop_nav import SCENARIOS
@@ -263,8 +264,7 @@ class NodeLockerGUI:
                                 time.sleep(0.3)
                                 if apply_lock(hrc, tv, dialog_row, new_pct):
                                     print(f"  LOCKED")
-                                    node_key = tuple((s.seat, s.letter) for s in t.nav_steps) + (resp_letter,)
-                                    touched_nodes.add(node_key)
+                                    _mark_node_touched(touched_nodes, t.nav_steps, seat)
                                     succeeded += 1
                                 else:
                                     failed += 1
@@ -328,7 +328,7 @@ class NodeLockerGUI:
                         else:
                             if apply_lock(hrc, tv, dialog_row, new_pct):
                                 print(f"  LOCKED {action}={new_pct:.1f}%")
-                                touched_nodes.add(node_key)
+                                _mark_node_touched(touched_nodes, t.nav_steps, seat)
                                 succeeded += 1
                             else:
                                 failed += 1

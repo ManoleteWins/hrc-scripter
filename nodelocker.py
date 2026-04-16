@@ -56,6 +56,17 @@ def _action_dialog_row(action_name: str) -> int:
     return DIALOG_ROW.get(action_name, 0)
 
 
+ALL_ACTION_LETTERS = ("F", "C", "R", "3B", "4B", "5B", "X", "B")
+
+def _mark_node_touched(touched_nodes: set, nav_steps: list[NavStep], seat: str):
+    """Mark all action variants at a node as touched (freq-locked).
+    Prevents range-lock from overwriting on the same HRC node."""
+    base = tuple((s.seat, s.letter) for s in nav_steps)
+    touched_nodes.add(base)
+    for letter in ALL_ACTION_LETTERS:
+        touched_nodes.add(base + ((seat, letter),))
+
+
 # --------------- UIA helpers ---------------
 
 def _item_letter(it) -> str:
@@ -105,16 +116,8 @@ def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target],
     if touched_nodes is None:
         touched_nodes = set()
     lock_points = _collect_lock_points(targets)
-    def _any_prefix_touched(lp_steps):
-        key = tuple((s.seat, s.letter) for s in lp_steps)
-        if key in touched_nodes:
-            return True
-        for i in range(1, len(key)):
-            if key[:i] in touched_nodes:
-                return True
-        return False
-
-    lock_points = [lp for lp in lock_points if not _any_prefix_touched(lp)]
+    lock_points = [lp for lp in lock_points
+                   if tuple((s.seat, s.letter) for s in lp) not in touched_nodes]
     print(f"Locking {len(lock_points)} intermediate range(s)...")
 
     locked = 0
@@ -474,7 +477,7 @@ def run_preflop(args, tree, hrc, tv, touched_nodes: set = None):
         else:
             if apply_lock(hrc, tv, dialog_row, new_pct):
                 print(f"  LOCKED {args.action}={new_pct:.1f}%")
-                touched_nodes.add(node_key)
+                _mark_node_touched(touched_nodes, t.nav_steps, args.seat)
                 succeeded += 1
             else:
                 failed += 1
@@ -534,7 +537,7 @@ def run_postflop(args, tree, hrc, tv, touched_nodes: set = None):
                 time.sleep(0.3)
                 if apply_lock(hrc, tv, dialog_row, new_pct):
                     print(f"  LOCKED {args.action}={new_pct:.1f}%")
-                    touched_nodes.add(tuple((s.seat, s.letter) for s in t.nav_steps) + (resp_letter,))
+                    _mark_node_touched(touched_nodes, t.nav_steps, args.seat)
                     succeeded += 1
                 else:
                     failed += 1
