@@ -1,167 +1,223 @@
 """
-Targeted path navigator. Given a target sequence from an export node,
-walk from root expanding only the needed children at each level.
-
-A sequence is a list of {"player": int, "type": "F"|"C"|"R"|"X", "amount": int, "street": int}.
-
-HRC labels in the Outline:
-  F → 'F'  (fold)
-  C → 'C'  (call)
-  X → 'X'  (check)
-  R preflop → 'R' for 1st raise, '3B' for 2nd, '4B' for 3rd, '5B' for 4th
-  R postflop → 'R' (any raise after a B)
-  B → 'B'  (first bet on a postflop street)
+UIA navigator: given a list of NavSteps from export_parser, expand/select
+through HRC's Outline to land on the target node.
 """
 from __future__ import annotations
+
 import time
 from typing import Optional
 
+from comtypes.gen import UIAutomationClient as UIA
+from comtypes import cast, POINTER
+
 from hrc_driver import HRC
+from export_parser import NavStep
 
 
-def action_label_for(seq_so_far: list[dict], action: dict) -> str:
-    t = action["type"]
-    street = action.get("street", 0)
-    if t in ("F", "C", "X", "B"):
-        return t
-    if t == "R":
-        if street == 0:
-            # Count raises on preflop before this one
-            n_prior_raises = sum(1 for a in seq_so_far if a["type"] == "R" and a.get("street", 0) == 0)
-            # 1st raise on preflop = 'R'; subsequent = '3B'/'4B'/'5B'
-            return ["R", "3B", "4B", "5B", "6B"][min(n_prior_raises, 4)]
-        else:
-            return "R"
-    return "?"
+def _expand(it):
+    elem = it.element_info.element
+    pat = elem.GetCurrentPattern(UIA.UIA_ExpandCollapsePatternId)
+    if not pat:
+        raise RuntimeError(f"No ExpandCollapse pattern on {it}")
+    p = cast(pat, POINTER(UIA.IUIAutomationExpandCollapsePattern))
+    p.Expand()
 
 
-def get_treeitem_children(item) -> list:
-    """Return direct child TreeItems of an item."""
-    out = []
-    try:
-        for c in item.children():
-            try:
-                if c.element_info.control_type == "TreeItem":
-                    out.append(c)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return out
+def _collapse(it):
+    elem = it.element_info.element
+    pat = elem.GetCurrentPattern(UIA.UIA_ExpandCollapsePatternId)
+    if not pat:
+        return
+    p = cast(pat, POINTER(UIA.IUIAutomationExpandCollapsePattern))
+    p.Collapse()
 
 
-def find_outline_root(hrc: HRC):
-    """Find the root TreeItem of the Outline (game tree)."""
-    all_items = list(hrc._dlg.descendants(control_type="TreeItem"))
-    # Heuristic: the root has no TreeItem ancestor and its .select() changes Range.
-    # Try each "rootless" candidate.
-    candidates = []
-    for it in all_items:
-        try:
-            parent = it.parent()
-            depth = 0
-            is_root = True
-            while parent and depth < 15:
-                try:
-                    if parent.element_info.control_type == "TreeItem":
-                        is_root = False
-                        break
-                except Exception:
-                    break
-                parent = parent.parent()
-                depth += 1
-            if is_root:
-                candidates.append(it)
-        except Exception:
+def _get_items(hrc: HRC):
+    return list(hrc._dlg.descendants(control_type="TreeItem"))
+
+
+def _item_letter(it) -> str:
+    return (it.window_text() or "").strip()
+
+
+_base_x: Optional[int] = None
+
+def _calibrate_base_x(hrc: HRC):
+    global _base_x
+    items = _get_items(hrc)
+    if items:
+        _base_x = min(it.rectangle().left for it in items)
+
+def _item_depth(it) -> int:
+    r = it.rectangle()
+    base = _base_x if _base_x is not None else r.left
+    return max(0, round((r.left - base) / 16))
+
+
+def _item_seat(hrc: HRC, it) -> Optional[str]:
+    it.select()
+    time.sleep(0.3)
+    rng = hrc.read_range()
+    return rng.position if rng else None
+
+
+def _find_child(hrc: HRC, parent_idx: int, target_seat: str, target_letter: str,
+                items: list, parent_depth: int) -> Optional[int]:
+    for i in range(parent_idx + 1, len(items)):
+        d = _item_depth(items[i])
+        if d <= parent_depth:
+            break
+        if d != parent_depth + 1:
             continue
-    print(f"Found {len(candidates)} rootless TreeItem candidates")
-    return candidates
-
-
-def navigate_to(hrc: HRC, sequence: list[dict]) -> Optional[object]:
-    """Walk sequence from Outline root, return the final selected TreeItem or None."""
-    roots = find_outline_root(hrc)
-    if not roots:
-        print("No Outline roots found")
-        return None
-
-    # Try each root until we can match the first action
-    for root in roots:
-        # Expand root
-        try:
-            state = root.element_info.element.CurrentExpandCollapseState
-            if state == 0:
-                root.expand()
-                time.sleep(0.3)
-        except Exception:
-            pass
-
-        children = get_treeitem_children(root)
-        if not children:
+        letter = _item_letter(items[i])
+        if letter != target_letter:
             continue
-
-        # Try to walk the sequence starting here
-        current_parent = root
-        seq_so_far = []
-        matched_full = True
-        last_selected = None
-        for step in sequence:
-            label = action_label_for(seq_so_far, step)
-            # Among current_parent's children, find one matching label
-            try:
-                state = current_parent.element_info.element.CurrentExpandCollapseState
-                if state == 0:
-                    current_parent.expand()
-                    time.sleep(0.3)
-            except Exception:
-                pass
-            kids = get_treeitem_children(current_parent)
-            matches = [k for k in kids if (k.window_text() or "").strip() == label]
-            if not matches:
-                # Wrong root or missing path
-                matched_full = False
-                break
-            # If multiple matches, we'd need amount disambiguation — try first for now
-            if len(matches) > 1 and step.get("amount") is not None:
-                print(f"  WARN: {len(matches)} '{label}' siblings; picking first")
-            chosen = matches[0]
-            try:
-                chosen.select()
-            except Exception:
-                pass
-            time.sleep(0.2)
-            seq_so_far.append(step)
-            current_parent = chosen
-            last_selected = chosen
-
-        if matched_full:
-            return last_selected
-
+        seat = _item_seat(hrc, items[i])
+        if seat == target_seat:
+            return i
     return None
 
 
+def collapse_all(hrc: HRC):
+    """Collapse deepest-first to reset the Outline. Gives up after a few passes."""
+    for _ in range(5):
+        items = _get_items(hrc)
+        if not items:
+            break
+        _calibrate_base_x(hrc)
+        expanded = []
+        for it in items:
+            try:
+                elem = it.element_info.element
+                pat = elem.GetCurrentPattern(UIA.UIA_ExpandCollapsePatternId)
+                if not pat:
+                    continue
+                p = cast(pat, POINTER(UIA.IUIAutomationExpandCollapsePattern))
+                state = p.CurrentExpandCollapseState
+                if state == 1:
+                    expanded.append((it, _item_depth(it)))
+            except Exception:
+                continue
+        if not expanded:
+            break
+        expanded.sort(key=lambda x: -x[1])
+        for it, _ in expanded:
+            try:
+                _collapse(it)
+                time.sleep(0.2)
+            except Exception:
+                pass
+
+
+def navigate(hrc: HRC, steps: list[NavStep], settle: float = 0.5) -> bool:
+    """
+    Follow NavSteps through the Outline. At each step:
+      1. Find the TreeItem matching (seat, letter) at the current depth
+      2. Expand it
+
+    Returns True if all steps succeeded.
+    """
+    collapse_all(hrc)
+    time.sleep(settle)
+    _calibrate_base_x(hrc)
+
+    current_depth = 0
+    current_parent_idx = -1
+
+    for step_i, step in enumerate(steps):
+        items = _get_items(hrc)
+
+        if current_parent_idx == -1:
+            match_idx = None
+            for i, it in enumerate(items):
+                if _item_depth(it) != 0:
+                    continue
+                letter = _item_letter(it)
+                if letter != step.letter:
+                    continue
+                seat = _item_seat(hrc, it)
+                if seat == step.seat:
+                    match_idx = i
+                    break
+        else:
+            match_idx = _find_child(
+                hrc, current_parent_idx, step.seat, step.letter,
+                items, current_depth,
+            )
+
+        if match_idx is None:
+            print(f"  FAIL at step {step_i}: could not find {step.seat}-{step.letter} "
+                  f"at depth {current_depth + (0 if current_parent_idx == -1 else 1)}")
+            return False
+
+        _expand(items[match_idx])
+        time.sleep(settle)
+
+        current_parent_idx = match_idx
+        current_depth = _item_depth(items[match_idx])
+
+    return True
+
+
+def navigate_and_select_target(hrc: HRC, steps: list[NavStep],
+                               target_seat: str, settle: float = 0.5) -> bool:
+    """
+    Navigate via steps, then find and select a child with the target seat.
+    This puts the Range pane on the target node's strategy.
+    """
+    if not navigate(hrc, steps, settle):
+        return False
+
+    items = _get_items(hrc)
+    last_step = steps[-1]
+    last_depth = -1
+    last_idx = -1
+    for i, it in enumerate(items):
+        letter = _item_letter(it)
+        d = _item_depth(it)
+        if letter == last_step.letter and d >= 0:
+            seat = _item_seat(hrc, it)
+            if seat == last_step.seat:
+                last_idx = i
+                last_depth = d
+                break
+
+    if last_idx == -1:
+        print(f"  FAIL: could not re-locate last step {last_step.seat}-{last_step.letter}")
+        return False
+
+    for i in range(last_idx + 1, len(items)):
+        d = _item_depth(items[i])
+        if d <= last_depth:
+            break
+        if d != last_depth + 1:
+            continue
+        seat = _item_seat(hrc, items[i])
+        if seat == target_seat:
+            items[i].select()
+            time.sleep(0.3)
+            return True
+
+    print(f"  FAIL: could not find {target_seat} child after last step")
+    return False
+
+
 if __name__ == "__main__":
-    import sys, io, json, zipfile, os
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", write_through=True)
+    from export_parser import ExportTree, utg_faces_3b
 
-    # Load export and pick target: first facing-3b node for player 1 (SB)
-    export_path = "C:/Users/sergi/HoldemResources/SavedHands/Hand_locked_test.zip"
-    nodes = {}
-    with zipfile.ZipFile(export_path) as z:
-        for n in z.namelist():
-            if n.startswith("nodes/") and n.endswith(".json"):
-                idx = int(os.path.basename(n).split(".")[0])
-                nodes[idx] = json.loads(z.read(n))
-
-    target_id = 7  # SB facing 3b after BU folds, SB raises, BB 3-bets
-    target = nodes[target_id]
-    print(f"Target node {target_id}: player={target['player']}, seq={target['sequence']}\n")
+    tree = ExportTree("C:/Users/sergi/HoldemResources/SavedHands/6max.zip")
+    targets = tree.find_targets(utg_faces_3b)
+    print(f"{len(targets)} targets found\n")
 
     hrc = HRC.connect()
-    result = navigate_to(hrc, target["sequence"])
-    if result:
-        time.sleep(0.4)
+
+    t = targets[0]
+    steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
+    print(f"Navigating to node {t.nid}: [{steps_str}] (fold={t.fold_pct:.1f}%)")
+
+    ok = navigate_and_select_target(hrc, t.nav_steps, t.seat)
+    if ok:
         rng = hrc.read_range()
-        print(f"\nSelected. Range now shows: {rng.raw if rng else '(none)'}")
+        print(f"  SUCCESS: {rng.raw.strip() if rng else '(no range)'}")
     else:
-        print("Navigation failed")
+        print("  FAILED")

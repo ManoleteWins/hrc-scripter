@@ -1,0 +1,229 @@
+"""
+End-to-end node locker.
+
+1. Parse export -> find targets matching a predicate
+2. For each target: navigate via TreeViewWrapper, apply freq-lock
+3. After all locks: optionally run Nash solve
+
+Usage:
+    py nodelocker.py [--dry-run] [--deviation 5.0] [export_path]
+"""
+from __future__ import annotations
+
+import argparse
+import time
+
+from hrc_driver import HRC
+from export_parser import ExportTree, NavStep, Target
+
+
+def _item_letter(it) -> str:
+    return (it.window_text() or "").strip()
+
+
+def _item_seat(hrc: HRC, it) -> str | None:
+    it.select()
+    time.sleep(0.35)
+    rng = hrc.read_range()
+    return rng.position if rng else None
+
+
+def _get_tv(hrc: HRC):
+    return list(hrc._dlg.descendants(control_type="Tree"))[0]
+
+
+def _collect_lock_points(targets: list[Target]) -> list[list[NavStep]]:
+    """
+    Collect unique nav prefixes where the leaky player acts.
+    Each lock point is a list of nav steps to reach that node.
+    Deduplicated by the step sequence.
+    """
+    seen = set()
+    lock_points = []
+    for t in targets:
+        for i, step in enumerate(t.nav_steps):
+            if step.seat == t.seat:
+                key = tuple((s.seat, s.letter) for s in t.nav_steps[:i + 1])
+                if key not in seen:
+                    seen.add(key)
+                    lock_points.append(list(t.nav_steps[:i + 1]))
+    lock_points.sort(key=len)
+    return lock_points
+
+
+def lock_intermediate_ranges(hrc: HRC, tv, targets: list[Target]) -> int:
+    """
+    Lock range at every intermediate node where the leaky player acts.
+    Returns count of nodes locked.
+    """
+    lock_points = _collect_lock_points(targets)
+    print(f"Locking {len(lock_points)} intermediate range(s)...")
+
+    locked = 0
+    for lp in lock_points:
+        for r in tv.roots():
+            try:
+                r.collapse()
+            except Exception:
+                pass
+        time.sleep(0.3)
+
+        current_items = tv.roots()
+        ok = True
+        for si, step in enumerate(lp):
+            found = None
+            for item in current_items:
+                if _item_letter(item) != step.letter:
+                    continue
+                seat = _item_seat(hrc, item)
+                if seat == step.seat:
+                    found = item
+                    break
+            if found is None:
+                print(f"  LOCK NAV FAIL: {step.seat}-{step.letter}")
+                ok = False
+                break
+
+            if si == len(lp) - 1:
+                hrc.toggle_range_lock(tree_item=found)
+                steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in lp)
+                print(f"  Locked range at [{steps_str}]")
+                locked += 1
+            else:
+                found.expand()
+                time.sleep(0.5)
+                current_items = found.children()
+
+    return locked
+
+
+def navigate_to_target(hrc: HRC, tv, target: Target) -> bool:
+    for r in tv.roots():
+        try:
+            r.collapse()
+        except Exception:
+            pass
+    time.sleep(0.3)
+
+    current_items = tv.roots()
+
+    for si, step in enumerate(target.nav_steps):
+        found = None
+        for item in current_items:
+            if _item_letter(item) != step.letter:
+                continue
+            seat = _item_seat(hrc, item)
+            if seat == step.seat:
+                found = item
+                break
+        if found is None:
+            print(f"  NAV FAIL step {si}: {step.seat}-{step.letter}")
+            return False
+        found.expand()
+        time.sleep(0.5)
+        current_items = found.children()
+
+    for item in current_items:
+        seat = _item_seat(hrc, item)
+        if seat == target.seat:
+            return True
+
+    print(f"  NAV FAIL: {target.seat} not found among children")
+    return False
+
+
+def apply_lock(hrc: HRC, fold_target_pct: float) -> bool:
+    ok = hrc.open_freq_lock_dialog(timeout=4.0)
+    if not ok:
+        print("  LOCK FAIL: could not open freq-lock dialog")
+        return False
+    hrc.apply_freq_lock({0: fold_target_pct})
+    time.sleep(0.5)
+    return True
+
+
+def utg_faces_3b(tree: ExportTree, node) -> bool:
+    if node.street != 0:
+        return False
+    if tree.seat(node) != "UTG":
+        return False
+    prior_raises = sum(
+        1 for s in node.sequence if s["type"] == "R" and s["street"] == 0
+    )
+    return prior_raises == 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description="HRC node locker")
+    parser.add_argument("export", nargs="?",
+                        default="C:/Users/sergi/HoldemResources/SavedHands/6max.zip")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Navigate but don't actually lock")
+    parser.add_argument("--deviation", type=float, default=5.0,
+                        help="Fold deviation in percentage points (default: +5)")
+    parser.add_argument("--solve", action="store_true",
+                        help="Run Nash solve after all locks")
+    args = parser.parse_args()
+
+    tree = ExportTree(args.export)
+    targets = tree.find_targets(utg_faces_3b)
+    print(f"Found {len(targets)} targets")
+
+    if not targets:
+        return
+
+    hrc = HRC.connect()
+    tv = _get_tv(hrc)
+
+    if not args.dry_run:
+        lock_intermediate_ranges(hrc, tv, targets)
+
+    succeeded = 0
+    failed = 0
+    for ti, t in enumerate(targets):
+        steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
+        print(f"\n[{ti+1}/{len(targets)}] node={t.nid}  nav=[{steps_str}]")
+
+        ok = navigate_to_target(hrc, tv, t)
+        if not ok:
+            failed += 1
+            continue
+
+        rng = hrc.read_range()
+        if not rng or not rng.actions:
+            print("  FAIL: no range data")
+            failed += 1
+            continue
+
+        abs_freqs = [(a.action, a.freq) for a in rng.actions]
+        total = sum(f for _, f in abs_freqs)
+        if total == 0:
+            print("  FAIL: zero total freq")
+            failed += 1
+            continue
+
+        rel_fold = abs_freqs[0][1] / total * 100
+        new_fold = min(100.0, max(0.0, rel_fold + args.deviation))
+        print(f"  live fold={rel_fold:.1f}% -> {new_fold:.1f}%")
+
+        if args.dry_run:
+            print(f"  DRY RUN: would lock fold to {new_fold:.1f}%")
+            succeeded += 1
+        else:
+            if apply_lock(hrc, new_fold):
+                print(f"  LOCKED fold={new_fold:.1f}%")
+                succeeded += 1
+            else:
+                failed += 1
+
+    print(f"\n{'='*50}")
+    print(f"Freq-locks: {succeeded} applied, {failed} failed, {len(targets)} total")
+
+    if args.solve and not args.dry_run and succeeded > 0:
+        print("\nRunning Nash solve...")
+        ok = hrc.run_nash_and_wait(timeout=600)
+        print("Solve complete" if ok else "Solve timed out")
+
+
+if __name__ == "__main__":
+    main()

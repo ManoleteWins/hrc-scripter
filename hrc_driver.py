@@ -129,6 +129,25 @@ class HRC:
             time.sleep(0.2)
         return False
 
+    def toggle_range_lock(self, tree_item=None) -> None:
+        """Toggle lock/unlock range on the currently selected Outline node.
+        If tree_item is provided, keyboard collapse+expand to restore the tree."""
+        self.focus_main(settle=0.5)
+        send_keys("+{F10}")
+        time.sleep(0.7)
+        for _ in range(7):
+            send_keys("{DOWN}")
+            time.sleep(0.08)
+        send_keys("{ENTER}")
+        time.sleep(0.8)
+        if tree_item is not None:
+            tree_item.click_input()
+            time.sleep(0.3)
+            send_keys("{LEFT}")
+            time.sleep(0.3)
+            send_keys("{RIGHT}")
+            time.sleep(0.5)
+
     def apply_freq_lock(self, targets: dict[int, float]) -> None:
         """
         targets: {row_index: target_pct}. Row index 0 = top row in the freq dialog
