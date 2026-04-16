@@ -188,19 +188,34 @@ def apply_lock(hrc: HRC, tv, row: int, target_pct: float) -> bool:
 # --------------- Configurable predicate ---------------
 
 def make_predicate(seat: str, facing: str):
-    """Build a predicate for: `seat` facing `facing` (e.g. UTG facing 3B)."""
+    """Build a predicate for: `seat` facing `facing` (e.g. CO facing 4B).
+
+    The player must have been the previous aggressor. E.g. facing 4B means
+    the player 3-bet and now faces a 4-bet back. Facing 3B means the player
+    opened and now faces a 3-bet (or is squeezed after opening).
+    """
     prior_raises_needed = FACING_TO_PRIOR_RAISES.get(facing)
+    player_raise_level = prior_raises_needed - 1 if prior_raises_needed else None
 
     def predicate(tree: ExportTree, node: ExportNode) -> bool:
         if node.street != 0:
             return False
         if tree.seat(node) != seat:
             return False
-        if prior_raises_needed is not None:
-            prior_raises = sum(
-                1 for s in node.sequence if s["type"] == "R" and s["street"] == 0
-            )
-            return prior_raises == prior_raises_needed
+        if prior_raises_needed is None:
+            return False
+        seq = node.sequence
+        prior_raises = sum(1 for s in seq if s["type"] == "R" and s["street"] == 0)
+        if prior_raises != prior_raises_needed:
+            return False
+        if player_raise_level == 0:
+            return True
+        raise_count = 0
+        for s in seq:
+            if s["type"] == "R" and s["street"] == 0:
+                raise_count += 1
+                if raise_count == player_raise_level:
+                    return tree.pos_map.get(s["player"]) == seat
         return False
 
     return predicate
