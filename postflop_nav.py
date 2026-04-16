@@ -223,8 +223,12 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
             current_items = x2.children()
         else:
             role, action = step
-            seat = role_to_seat[role]
-            found = _find_item_by_seat_letter(current_items, seat, action)
+            # In heads-up, position tells us who acts — just match letter
+            found = None
+            for ci in current_items:
+                if _item_letter(ci) == action:
+                    found = ci
+                    break
             if found is None:
                 return []
             found.expand()
