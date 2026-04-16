@@ -183,19 +183,23 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
             seat = role_to_seat[role]
             found = _find_item_by_seat_letter(current_items, seat, action)
             if found is None:
-                # OOP fallback: target might be one level deeper behind a check.
-                # Expand through any X items and look again.
-                for ci in current_items:
-                    if _item_letter(ci) == "X":
-                        ci.expand()
-                        time.sleep(0.6)
-                        sub = ci.children()
-                        found = _find_item_by_seat_letter(sub, seat, action)
-                        if found is None:
-                            # Heads-up: only one option at this level
-                            found = _find_item_by_letter(sub, action)
-                        if found is not None:
-                            break
+                # Check if any item with this letter exists at current level
+                has_action_here = any(_item_letter(ci) == action for ci in current_items)
+                if has_action_here:
+                    # Action exists but seat didn't match — try without seat (heads-up)
+                    found = _find_item_by_letter(current_items, action)
+                else:
+                    # OOP fallback: no action at this level, try behind X items
+                    for ci in current_items:
+                        if _item_letter(ci) == "X":
+                            ci.expand()
+                            time.sleep(0.6)
+                            sub = ci.children()
+                            found = _find_item_by_seat_letter(sub, seat, action)
+                            if found is None:
+                                found = _find_item_by_letter(sub, action)
+                            if found is not None:
+                                break
             if found is None:
                 return []
             found.expand()
