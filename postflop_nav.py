@@ -183,9 +183,6 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
             seat = role_to_seat[role]
             found = _find_item_by_seat_letter(current_items, seat, action)
             if found is None:
-                # Try without seat check (heads-up, only one option)
-                found = _find_item_by_letter(current_items, action)
-            if found is None:
                 # OOP fallback: target might be one level deeper behind a check.
                 # Expand through any X items and look again.
                 for ci in current_items:
@@ -195,6 +192,7 @@ def walk_postflop(scenario: PostflopScenario, flop_items: list,
                         sub = ci.children()
                         found = _find_item_by_seat_letter(sub, seat, action)
                         if found is None:
+                            # Heads-up: only one option at this level
                             found = _find_item_by_letter(sub, action)
                         if found is not None:
                             break

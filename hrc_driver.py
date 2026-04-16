@@ -250,10 +250,20 @@ class HRC:
         before_range = self._range_edit_text() or ""
         self._dlg.set_focus()
         time.sleep(0.5)
-        self._dlg.click_input(coords=(10, 10))
-        time.sleep(0.3)
-        send_keys("%r")
-        time.sleep(1.5)
+        # Try menu bar: click "Run" menu then "Nash Calculation"
+        for mb in self._dlg.descendants(control_type="MenuBar"):
+            for mi in mb.descendants(control_type="MenuItem"):
+                if mi.window_text() == "Run":
+                    mi.click_input()
+                    time.sleep(0.5)
+                    for sub in self._dlg.descendants(control_type="MenuItem"):
+                        txt = sub.window_text() or ""
+                        if "Nash" in txt:
+                            sub.click_input()
+                            time.sleep(1.5)
+                            break
+                    break
+            break
 
         nash = None
         for d in self._dlg.descendants(control_type="Window"):
