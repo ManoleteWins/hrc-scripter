@@ -10,9 +10,18 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+import asyncio
+
+from PIL import Image, ImageGrab
 from pywinauto import Application, Desktop
 from pywinauto.keyboard import send_keys
 from pywinauto.mouse import click
+
+try:
+    import winocr
+    _HAS_WINOCR = True
+except ImportError:
+    _HAS_WINOCR = False
 
 
 FREQ_PATTERN = re.compile(
@@ -89,6 +98,26 @@ class HRC:
         if txt is None:
             return None
         return self.parse_range(txt)
+
+    # ---------------- OCR freq reading (postflop) ----------------
+
+    @staticmethod
+    def ocr_freq_from_tree_item(tree_item) -> Optional[float]:
+        """Screenshot the row around a TreeItem and OCR the frequency.
+        Returns the percentage (0-100) or None if OCR fails."""
+        if not _HAS_WINOCR:
+            return None
+        rect = tree_item.rectangle()
+        img = ImageGrab.grab(bbox=(rect.left - 20, rect.top - 2,
+                                   rect.left + 400, rect.bottom + 2))
+        img = img.resize((img.width * 3, img.height * 3), Image.NEAREST)
+
+        async def _ocr():
+            return await winocr.recognize_pil(img, "en")
+        result = asyncio.run(_ocr())
+
+        m = re.search(r"([\d.]+)%", result.text)
+        return float(m.group(1)) if m else None
 
     # ---------------- Tree navigation ----------------
 
