@@ -179,6 +179,7 @@ class NodeLockerGUI:
         self._clear_log()
         configs = [r.get_config() for r in self.lock_rows]
         summaries = [r.summary() for r in self.lock_rows]
+        self.root.iconify()
         thread = threading.Thread(target=self._run_worker, args=(configs, summaries), daemon=True)
         thread.start()
 
@@ -197,6 +198,8 @@ class NodeLockerGUI:
         self._stop_requested = False
         self.run_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
+        self.root.deiconify()
+        self.root.lift()
 
     def _run_impl(self, configs, summaries):
         import time
