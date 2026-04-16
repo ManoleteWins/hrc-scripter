@@ -261,12 +261,15 @@ def _find_cbet_targets_from_export(tree: ExportTree, seat: str) -> list[Target]:
                     return True
         return False
 
-    return tree.find_targets(_predicate)
+    targets = tree.find_targets(_predicate)
+    # Append the call itself as a nav step (it's a preflop action, not in export DFS)
+    for t in targets:
+        t.nav_steps.append(NavStep(seat=seat, letter="C", action_type="C"))
+    return targets
 
 
 def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
-                      scenario_name: str, target_action: str,
-                      lock_call: bool = False, already_locked: set | None = None) -> list:
+                      scenario_name: str, target_action: str) -> list:
     """Navigate preflop to target, expand into flop, walk postflop template.
 
     Returns list of (tree_item, ocr_freq, letter) tuples."""
@@ -297,35 +300,8 @@ def navigate_postflop(hrc: HRC, tv, target: Target, target_seat: str,
         time.sleep(0.5)
         current_items = found.children()
 
-    # Find the target seat's call among children (goes to flop)
-    call_item = None
-    for item in current_items:
-        if _item_letter(item) != "C":
-            continue
-        seat = _item_seat(hrc, item)
-        if seat == target_seat:
-            call_item = item
-            break
-
-    if call_item is None:
-        print(f"  NAV FAIL: {target_seat}-C not found")
-        return []
-
-    if lock_call:
-        call_key = tuple((s.seat, s.letter) for s in target.nav_steps) + ((target_seat, "C"),)
-        if already_locked is None or call_key not in already_locked:
-            hrc.toggle_range_lock(tree_item=call_item)
-            if already_locked is not None:
-                already_locked.add(call_key)
-            print(f"  Locked range at {target_seat}-C")
-
-    try:
-        call_item.expand()
-    except Exception:
-        print("  No flop tree (all-in?)")
-        return []
-    time.sleep(0.8)
-    flop_items = call_item.children()
+    # current_items is now the flop children (last nav_step was the call)
+    flop_items = current_items
     if not flop_items:
         print("  No flop children")
         return []
@@ -512,8 +488,7 @@ def run_postflop(args, tree, hrc, tv):
         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
         print(f"\n[{ti+1}/{len(entries)}] preflop line node={t.nid}  nav=[{steps_str}]")
 
-        responses = navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action,
-                                       lock_call=not args.dry_run)
+        responses = navigate_postflop(hrc, tv, t, args.seat, args.facing, args.action)
         if not responses:
             print("  No matching postflop spots found")
             failed += 1

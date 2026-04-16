@@ -239,9 +239,7 @@ class NodeLockerGUI:
                         steps_str = " > ".join(f"{s.seat}-{s.letter}" for s in t.nav_steps)
                         print(f"[{ti+1}/{len(entries)}] node={t.nid}  nav=[{steps_str}]")
 
-                        responses = navigate_postflop(hrc, tv, t, seat, facing, action,
-                                                       lock_call=not dry_run,
-                                                       already_locked=already_locked)
+                        responses = navigate_postflop(hrc, tv, t, seat, facing, action)
                         if not responses:
                             print("  No matching spots")
                             failed += 1
